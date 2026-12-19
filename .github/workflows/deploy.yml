@@ -1,0 +1,77 @@
+name: File Vault Pro - CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Flask application
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install gunicorn
+
+      - name: Compile Python files
+        run: python -m compileall -q app.py
+
+      - name: Validate required deployment files
+        run: |
+          test -f app.py
+          test -f requirements.txt
+          test -f static/index.html
+          test -f Procfile
+          test -f Dockerfile
+
+  deploy-ec2:
+    name: Deploy to EC2
+    needs: validate
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          test -n "$EC2_HOST" || { echo "Missing EC2_HOST secret"; exit 1; }
+          test -n "$EC2_USER" || { echo "Missing EC2_USER secret"; exit 1; }
+          test -n "$EC2_SSH_KEY" || { echo "Missing EC2_SSH_KEY secret"; exit 1; }
+          mkdir -p ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+      - name: Deploy application
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh "$EC2_USER@$EC2_HOST" 'mkdir -p ~/storage_blob'
+          tar --exclude=.git --exclude=venv --exclude=__pycache__ -czf - . | \
+            ssh "$EC2_USER@$EC2_HOST" 'tar -xzf - -C ~/storage_blob'
+          ssh "$EC2_USER@$EC2_HOST" 'cd ~/storage_blob && chmod +x deploy/ec2_setup.sh && ./deploy/ec2_setup.sh'
+
