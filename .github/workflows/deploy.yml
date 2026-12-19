@@ -71,7 +71,7 @@ jobs:
           EC2_USER: ${{ secrets.EC2_USER }}
         run: |
           ssh "$EC2_USER@$EC2_HOST" 'mkdir -p ~/storage_blob'
-          tar --exclude=.git --exclude=venv --exclude=__pycache__ -czf - . | \
+          tar --exclude=.git --exclude=.env --exclude=venv --exclude=__pycache__ -czf - . | \
             ssh "$EC2_USER@$EC2_HOST" 'tar -xzf - -C ~/storage_blob'
           ssh "$EC2_USER@$EC2_HOST" 'cd ~/storage_blob && chmod +x deploy/ec2_setup.sh && ./deploy/ec2_setup.sh'
 

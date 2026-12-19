@@ -11,8 +11,17 @@ if [[ ! -f "$APP_DIR/.env" ]]; then
   exit 1
 fi
 
-sudo apt-get update
-sudo apt-get install -y python3 python3-venv python3-pip
+if command -v apt-get >/dev/null 2>&1; then
+  sudo apt-get update
+  sudo apt-get install -y python3 python3-venv python3-pip
+elif command -v dnf >/dev/null 2>&1; then
+  sudo dnf install -y python3 python3-pip
+elif command -v yum >/dev/null 2>&1; then
+  sudo yum install -y python3 python3-pip
+else
+  echo "Unsupported Linux distribution: expected apt-get, dnf, or yum."
+  exit 1
+fi
 
 python3 -m venv "$VENV_DIR"
 "$VENV_DIR/bin/pip" install --upgrade pip
