@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>File Vault Pro</title>
   <style>
     :root {
@@ -14,35 +14,46 @@
       --accent: #3b82f6;
       --danger: #ef4444;
     }
+
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
     body { background: var(--bg); color: var(--text); padding: 2rem; max-width: 960px; margin: 0 auto; }
     h1 { font-size: 1.5rem; margin-bottom: 1.5rem; }
     .bar { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
     input, button {
-      background: var(--card); color: var(--text); border: 1px solid var(--border);
-      padding: 0.6rem 0.9rem; border-radius: 8px; font-size: 0.95rem;
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 0.6rem 0.9rem;
+      border-radius: 8px;
+      font-size: 0.95rem;
     }
     button { background: var(--accent); border-color: var(--accent); cursor: pointer; font-weight: 600; }
     button.danger { background: transparent; border-color: var(--danger); color: var(--danger); }
     button:hover { opacity: 0.9; }
     .list { display: flex; flex-direction: column; gap: 0.75rem; }
     .item {
-      display: flex; justify-content: space-between; align-items: center;
-      background: var(--card); border: 1px solid var(--border); padding: 0.9rem 1rem; border-radius: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 0.9rem 1rem;
+      border-radius: 10px;
     }
-    .meta { display: flex; flex-direction: column; gap: 0.2rem; }
+    .meta { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+    .meta strong { overflow-wrap: anywhere; }
     .sub { font-size: 0.8rem; color: var(--muted); }
-    .actions { display: flex; gap: 0.5rem; }
+    .actions { display: flex; gap: 0.5rem; flex-shrink: 0; }
   </style>
 </head>
 <body>
   <h1>File Vault Pro (AWS S3)</h1>
 
   <div class="bar">
-    <input type="password" id="vaultKey" placeholder="Enter VAULT_API_KEY" />
-    <button onclick="saveKey()">Set Key</button>
-    <input type="file" id="fileInput" />
-    <button onclick="uploadFile()">Upload to S3</button>
+    <input type="password" id="vaultKey" placeholder="Enter VAULT_API_KEY" autocomplete="off">
+    <button id="setKeyButton" type="button">Set Key</button>
+    <input type="file" id="fileInput">
+    <button id="uploadButton" type="button">Upload to S3</button>
   </div>
 
   <div id="status" class="sub" style="margin-bottom: 1rem;"></div>
@@ -57,43 +68,47 @@
       return { "X-Vault-Key": keyInput.value.trim(), ...extra };
     }
 
-    function saveKey() {
-      localStorage.setItem("vault_key", keyInput.value.trim());
-      loadVault();
+    function setStatus(message) {
+      document.getElementById("status").textContent = message;
     }
 
-    function setStatus(msg) {
-      document.getElementById("status").textContent = msg;
+    function escapeHtml(value) {
+      const element = document.createElement("div");
+      element.textContent = String(value);
+      return element.innerHTML;
     }
 
     async function loadVault() {
       setStatus("Loading vault...");
       try {
-        const res = await fetch(`${API_BASE}/vault`, { headers: apiHeaders() });
-        if (!res.ok) throw new Error(`HTTP ${res.status} — check your VAULT_API_KEY`);
-        const data = await res.json();
+        const response = await fetch(`${API_BASE}/vault`, { headers: apiHeaders() });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error || `HTTP ${response.status}`);
+        }
         renderFiles(data.files || []);
         setStatus(`${(data.files || []).length} file(s) synced with S3.`);
-      } catch (err) {
-        setStatus(`Error: ${err.message}`);
+      } catch (error) {
+        setStatus(`Error: ${error.message}`);
       }
     }
 
     function renderFiles(files) {
       const container = document.getElementById("fileList");
       if (!files.length) {
-        container.innerHTML = `<div class="sub">No files uploaded yet.</div>`;
+        container.innerHTML = '<div class="sub">No files uploaded yet.</div>';
         return;
       }
-      container.innerHTML = files.map(f => `
+
+      container.innerHTML = files.map(file => `
         <div class="item">
           <div class="meta">
-            <strong>${f.name}</strong>
-            <span class="sub">${(f.size / 1024).toFixed(1)} KB • ${new Date(f.timestamp).toLocaleString()}</span>
+            <strong>${escapeHtml(file.name)}</strong>
+            <span class="sub">${(file.size / 1024).toFixed(1)} KB &bull; ${new Date(file.timestamp).toLocaleString()}</span>
           </div>
           <div class="actions">
-            <button onclick="downloadFile('${f.id}')">Download</button>
-            <button class="danger" onclick="deleteFile('${f.id}')">Delete</button>
+            <button type="button" onclick="downloadFile('${file.id}')">Download</button>
+            <button type="button" class="danger" onclick="deleteFile('${file.id}')">Delete</button>
           </div>
         </div>
       `).join("");
@@ -101,30 +116,71 @@
 
     async function uploadFile() {
       const file = document.getElementById("fileInput").files[0];
-      if (!file) return setStatus("Select a file first.");
+      if (!file) {
+        setStatus("Select a file first.");
+        return;
+      }
+
       setStatus("Uploading to S3...");
       const form = new FormData();
       form.append("file", file);
       form.append("type", file.type || "application/octet-stream");
-      const res = await fetch(`${API_BASE}/files`, { method: "POST", headers: apiHeaders(), body: form });
-      if (!res.ok) return setStatus(`Upload failed (HTTP ${res.status}).`);
-      document.getElementById("fileInput").value = "";
-      loadVault();
+
+      try {
+        const response = await fetch(`${API_BASE}/files`, {
+          method: "POST",
+          headers: apiHeaders(),
+          body: form,
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error || `HTTP ${response.status}`);
+        }
+        document.getElementById("fileInput").value = "";
+        await loadVault();
+      } catch (error) {
+        setStatus(`Upload failed: ${error.message}`);
+      }
     }
 
     async function downloadFile(id) {
-      const res = await fetch(`${API_BASE}/files/${id}/download`, { headers: apiHeaders() });
-      if (!res.ok) return setStatus(`Download failed (HTTP ${res.status}).`);
-      const { url } = await res.json();
-      window.open(url, "_blank");
+      try {
+        const response = await fetch(`${API_BASE}/files/${encodeURIComponent(id)}/download`, {
+          headers: apiHeaders(),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error || `HTTP ${response.status}`);
+        }
+        window.open(data.url, "_blank", "noopener");
+      } catch (error) {
+        setStatus(`Download failed: ${error.message}`);
+      }
     }
 
     async function deleteFile(id) {
       if (!confirm("Permanently delete this file from S3?")) return;
-      const res = await fetch(`${API_BASE}/files/${id}`, { method: "DELETE", headers: apiHeaders() });
-      if (!res.ok) return setStatus(`Delete failed (HTTP ${res.status}).`);
-      loadVault();
+
+      try {
+        const response = await fetch(`${API_BASE}/files/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+          headers: apiHeaders(),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error || `HTTP ${response.status}`);
+        }
+        await loadVault();
+      } catch (error) {
+        setStatus(`Delete failed: ${error.message}`);
+      }
     }
+
+    document.getElementById("setKeyButton").addEventListener("click", () => {
+      localStorage.setItem("vault_key", keyInput.value.trim());
+      loadVault();
+    });
+    document.getElementById("uploadButton").addEventListener("click", uploadFile);
 
     if (keyInput.value) loadVault();
   </script>

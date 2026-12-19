@@ -16,17 +16,25 @@ load_dotenv()
 app = Flask(__name__, static_folder="static")
 CORS(app)
 
-BUCKET = os.environ["S3_BUCKET_NAME"]
-REGION = os.environ.get("AWS_REGION", "ap-south-1")
-API_KEY = os.environ.get("VAULT_API_KEY", "")
+BUCKET = os.environ.get("S3_BUCKET_NAME", "").strip()
+REGION = os.environ.get("AWS_REGION", "ap-south-1").strip()
+API_KEY = os.environ.get("VAULT_API_KEY", "").strip()
 INDEX_KEY = "vault_index.json"
 
-s3 = boto3.client(
-    "s3",
-    region_name=REGION,
-    aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID"),
-    aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
-)
+
+def create_s3_client():
+    if not BUCKET:
+        return None
+
+    return boto3.client(
+        "s3",
+        region_name=REGION,
+        aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID") or None,
+        aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY") or None,
+    )
+
+
+s3 = create_s3_client()
 
 
 def require_auth(f):
@@ -39,12 +47,25 @@ def require_auth(f):
     return decorated
 
 
+def require_s3():
+    if s3 is None:
+        return jsonify({
+            "error": "S3 is not configured",
+            "details": "Set S3_BUCKET_NAME and AWS credentials in .env",
+        }), 503
+    return None
+
+
 def load_index():
     try:
         obj = s3.get_object(Bucket=BUCKET, Key=INDEX_KEY)
-        return json.loads(obj["Body"].read().decode("utf-8"))
-    except ClientError as e:
-        if e.response["Error"]["Code"] in ("NoSuchKey", "404"):
+        data = json.loads(obj["Body"].read().decode("utf-8"))
+        data.setdefault("folders", [])
+        data.setdefault("files", [])
+        return data
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code")
+        if code in ("NoSuchKey", "404", "NotFound"):
             return {"folders": [], "files": []}
         raise
 
@@ -65,21 +86,31 @@ def serve_frontend():
 
 @app.route("/api/health", methods=["GET"])
 def health():
+    if s3 is None:
+        return jsonify({"status": "not_configured", "bucket": None}), 503
     return jsonify({"status": "ok", "bucket": BUCKET})
 
 
 @app.route("/api/vault", methods=["GET"])
 @require_auth
 def get_vault():
+    unavailable = require_s3()
+    if unavailable:
+        return unavailable
     return jsonify(load_index())
 
 
 @app.route("/api/folders", methods=["POST"])
 @require_auth
 def create_folder():
-    name = (request.json or {}).get("name", "").strip()
+    unavailable = require_s3()
+    if unavailable:
+        return unavailable
+
+    name = (request.get_json(silent=True) or {}).get("name", "").strip()
     if not name:
         return jsonify({"error": "Folder name required"}), 400
+
     data = load_index()
     if name not in data["folders"]:
         data["folders"].append(name)
@@ -90,8 +121,12 @@ def create_folder():
 @app.route("/api/folders/<path:name>", methods=["DELETE"])
 @require_auth
 def delete_folder(name):
+    unavailable = require_s3()
+    if unavailable:
+        return unavailable
+
     data = load_index()
-    data["folders"] = [f for f in data["folders"] if f != name]
+    data["folders"] = [folder for folder in data["folders"] if folder != name]
     for item in data["files"]:
         if item.get("folder") == name:
             item["folder"] = ""
@@ -102,18 +137,34 @@ def delete_folder(name):
 @app.route("/api/files", methods=["POST"])
 @require_auth
 def upload_file():
+    unavailable = require_s3()
+    if unavailable:
+        return unavailable
+
     if "file" not in request.files:
         return jsonify({"error": "No file provided"}), 400
 
-    f = request.files["file"]
-    safe_name = secure_filename(f.filename or "unnamed_file")
+    uploaded = request.files["file"]
+    safe_name = secure_filename(uploaded.filename or "unnamed_file")
     file_id = str(uuid.uuid4())
     s3_key = f"files/{file_id}/{safe_name}"
+    content = uploaded.read()
+    content_type = request.form.get("type") or uploaded.mimetype or "application/octet-stream"
 
-    content = f.read()
-    content_type = request.form.get("type") or f.mimetype or "application/octet-stream"
+    try:
+        s3.put_object(
+            Bucket=BUCKET,
+            Key=s3_key,
+            Body=content,
+            ContentType=content_type,
+        )
+    except ClientError as exc:
+        return jsonify({"error": "Could not upload file to S3", "details": str(exc)}), 502
 
-    s3.put_object(Bucket=BUCKET, Key=s3_key, Body=content, ContentType=content_type)
+    try:
+        tags = json.loads(request.form.get("tags", "[]"))
+    except json.JSONDecodeError:
+        tags = []
 
     record = {
         "id": file_id,
@@ -121,13 +172,13 @@ def upload_file():
         "size": len(content),
         "type": content_type,
         "timestamp": int(time.time() * 1000),
-        "folder": request.form.get("folder", ""),
-        "tags": json.loads(request.form.get("tags", "[]")),
+        "folder": request.form.get("folder", "").strip(),
+        "tags": tags,
         "starred": request.form.get("starred") == "true",
         "trashed": False,
         "encrypted": request.form.get("encrypted") == "true",
-        "salt": json.loads(request.form.get("salt", "null")),
-        "iv": json.loads(request.form.get("iv", "null")),
+        "salt": json.loads(request.form.get("salt", "null")) if request.form.get("salt") else None,
+        "iv": json.loads(request.form.get("iv", "null")) if request.form.get("iv") else None,
         "s3_key": s3_key,
     }
 
@@ -140,8 +191,12 @@ def upload_file():
 @app.route("/api/files/<file_id>/download", methods=["GET"])
 @require_auth
 def download_url(file_id):
+    unavailable = require_s3()
+    if unavailable:
+        return unavailable
+
     data = load_index()
-    record = next((x for x in data["files"] if x["id"] == file_id), None)
+    record = next((item for item in data["files"] if item["id"] == file_id), None)
     if not record:
         return jsonify({"error": "Not found"}), 404
 
@@ -156,16 +211,20 @@ def download_url(file_id):
 @app.route("/api/files/<file_id>", methods=["PATCH"])
 @require_auth
 def update_file(file_id):
-    updates = request.json or {}
+    unavailable = require_s3()
+    if unavailable:
+        return unavailable
+
+    updates = request.get_json(silent=True) or {}
     allowed = {"name", "folder", "tags", "starred", "trashed"}
     data = load_index()
-    record = next((x for x in data["files"] if x["id"] == file_id), None)
+    record = next((item for item in data["files"] if item["id"] == file_id), None)
     if not record:
         return jsonify({"error": "Not found"}), 404
 
-    for k, v in updates.items():
-        if k in allowed:
-            record[k] = v
+    for key, value in updates.items():
+        if key in allowed:
+            record[key] = value
 
     save_index(data)
     return jsonify(record)
@@ -174,15 +233,26 @@ def update_file(file_id):
 @app.route("/api/files/<file_id>", methods=["DELETE"])
 @require_auth
 def delete_file(file_id):
+    unavailable = require_s3()
+    if unavailable:
+        return unavailable
+
     data = load_index()
-    record = next((x for x in data["files"] if x["id"] == file_id), None)
+    record = next((item for item in data["files"] if item["id"] == file_id), None)
     if not record:
         return jsonify({"error": "Not found"}), 404
 
     s3.delete_object(Bucket=BUCKET, Key=record["s3_key"])
-    data["files"] = [x for x in data["files"] if x["id"] != file_id]
+    data["files"] = [item for item in data["files"] if item["id"] != file_id]
     save_index(data)
     return jsonify({"ok": True})
+
+
+@app.errorhandler(ClientError)
+def handle_s3_error(error):
+    code = error.response.get("Error", {}).get("Code", "S3Error")
+    message = error.response.get("Error", {}).get("Message", str(error))
+    return jsonify({"error": "AWS S3 request failed", "code": code, "details": message}), 502
 
 
 if __name__ == "__main__":
