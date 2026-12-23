@@ -2,10 +2,8 @@ import json
 import os
 import time
 import uuid
-from decimal import Decimal
 
 import boto3
-from botocore.exceptions import ClientError
 
 REGION = os.environ.get("AWS_REGION", "ap-south-1")
 BUCKET = os.environ["FILES_BUCKET"]
@@ -51,24 +49,27 @@ def handler(event, context):
     if path == "/vault" and method == "GET":
         result = TABLE.query(KeyConditionExpression=boto3.dynamodb.conditions.Key("user_id").eq(uid))
         items = result.get("Items", [])
-        folders = sorted({x.get("folder", "") for x in items if x.get("folder")})
-        return response(200, {"folders": folders, "files": items})
+        folders = [x["name"] for x in items if x.get("record_type") == "folder"]
+        files = [x for x in items if x.get("record_type") != "folder"]
+        return response(200, {"folders": sorted(folders), "files": files})
 
     if path == "/folders" and method == "POST":
         name = str(data.get("name", "")).strip()
         if not name:
             return response(400, {"error": "Folder name required"})
-        return response(200, {"folders": [name]})
+        TABLE.put_item(Item={"user_id": uid, "file_id": "folder#" + name, "record_type": "folder", "name": name})
+        return response(200, {"ok": True, "folder": name})
 
     if path.startswith("/folders/") and method == "DELETE":
         folder = path.split("/folders/", 1)[1]
         result = TABLE.query(KeyConditionExpression=boto3.dynamodb.conditions.Key("user_id").eq(uid))
         for item in result.get("Items", []):
-            if item.get("folder") == folder:
+            if item.get("record_type") == "folder" and item.get("name") == folder:
+                TABLE.delete_item(Key={"user_id": uid, "file_id": item["file_id"]})
+            elif item.get("record_type") != "folder" and item.get("folder") == folder:
                 item["folder"] = ""
                 TABLE.put_item(Item=item)
         return response(200, {"ok": True})
-
     if path == "/files/upload-url" and method == "POST":
         name = os.path.basename(str(data.get("name", "unnamed_file"))).strip()
         if not name:
@@ -77,7 +78,7 @@ def handler(event, context):
         s3_key = f"users/{uid}/files/{file_id}/{name}"
         content_type = data.get("type") or "application/octet-stream"
         now = int(time.time() * 1000)
-        item = {"user_id": uid, "file_id": file_id, "name": name, "s3_key": s3_key, "size": int(data.get("size", 0)), "type": content_type, "timestamp": now, "folder": data.get("folder", ""), "tags": data.get("tags", []), "starred": bool(data.get("starred", False)), "trashed": False, "encrypted": bool(data.get("encrypted", False)), "salt": data.get("salt"), "iv": data.get("iv"), "status": "pending"}
+        item = {"user_id": uid, "file_id": file_id, "name": name, "s3_key": s3_key, "size": int(data.get("size", 0)), "type": content_type, "timestamp": now, "folder": data.get("folder", ""), "tags": data.get("tags", []), "starred": bool(data.get("starred", False)), "trashed": False, "encrypted": bool(data.get("encrypted", False)), "status": "pending", "record_type": "file"}
         TABLE.put_item(Item=item)
         url = S3.generate_presigned_url("put_object", Params={"Bucket": BUCKET, "Key": s3_key, "ContentType": content_type}, ExpiresIn=URL_TTL)
         return response(201, {"file": item, "upload_url": url, "expires_in": URL_TTL})
