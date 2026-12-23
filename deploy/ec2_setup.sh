@@ -46,13 +46,16 @@ if command -v apt-get >/dev/null 2>&1; then
     log "Installing Python runtime packages with apt."
     sudo apt-get update
     sudo apt-get install -y python3 python3-venv python3-pip curl
-  else
-    sudo apt-get install -y curl
   fi
+  command -v curl >/dev/null 2>&1 || fail "curl is unavailable after package installation"
 elif command -v dnf >/dev/null 2>&1; then
-  sudo dnf install -y python3 python3-pip curl
+  # Amazon Linux 2023 ships curl-minimal by default. Do not install the
+  # mutually-conflicting full curl package; use the existing curl binary.
+  sudo dnf install -y python3 python3-pip
+  command -v curl >/dev/null 2>&1 || fail "curl is unavailable after package installation"
 elif command -v yum >/dev/null 2>&1; then
-  sudo yum install -y python3 python3-pip curl
+  sudo yum install -y python3 python3-pip
+  command -v curl >/dev/null 2>&1 || fail "curl is unavailable after package installation"
 else
   fail "Unsupported Linux distribution; expected apt-get, dnf, or yum."
 fi
