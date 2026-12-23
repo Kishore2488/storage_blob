@@ -1,0 +1,75 @@
+name: File Vault Pro - Serverless CI/CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'serverless/**'
+      - '.github/workflows/deploy-serverless.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'serverless/**'
+      - '.github/workflows/deploy-serverless.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: file-vault-serverless-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
+  STACK_NAME: file-vault-pro-serverless
+
+jobs:
+  validate:
+    name: Validate serverless application
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip boto3
+      - name: Compile Lambda code
+        run: python -m compileall -q serverless/src
+      - name: Validate SAM template
+        uses: aws-actions/setup-sam@v2
+      - run: sam validate --lint --template-file serverless/template.yaml
+
+  deploy:
+    name: Deploy serverless stack
+    needs: validate
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: serverless
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/setup-sam@v2
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+      - name: Build
+        run: sam build --template-file serverless/template.yaml
+      - name: Deploy
+        run: |
+          sam deploy --no-confirm-changeset --no-fail-on-empty-changeset \
+            --stack-name "$STACK_NAME" \
+            --region "$AWS_REGION" \
+            --capabilities CAPABILITY_IAM \
+            --resolve-s3 \
+            --no-disable-rollback
+      - name: Verify deployed API
+        run: |
+          API_URL=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --query "Stacks[0].Outputs[?OutputKey=='ApiBaseUrl'].OutputValue" --output text)
+          test -n "$API_URL" && test "$API_URL" != "None"
+          curl --fail --silent --show-error "$API_URL/health"
