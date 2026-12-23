@@ -27,22 +27,22 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install gunicorn
+          pip install -r requirements.txt gunicorn
 
       - name: Compile Python files
         run: python -m compileall -q app.py
 
-      - name: Validate required deployment files
+      - name: Validate deployment files
         run: |
           test -f app.py
           test -f requirements.txt
           test -f static/index.html
-          test -f Procfile
+          test -f deploy/ec2_setup.sh
           test -f Dockerfile
+          bash -n deploy/ec2_setup.sh
 
   deploy-ec2:
-    name: Deploy to EC2
+    name: Self-healing deployment to EC2
     needs: validate
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -57,21 +57,49 @@ jobs:
           EC2_USER: ${{ secrets.EC2_USER }}
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
         run: |
-          test -n "$EC2_HOST" || { echo "Missing EC2_HOST secret"; exit 1; }
-          test -n "$EC2_USER" || { echo "Missing EC2_USER secret"; exit 1; }
-          test -n "$EC2_SSH_KEY" || { echo "Missing EC2_SSH_KEY secret"; exit 1; }
+          set -Eeuo pipefail
+          test -n "$EC2_HOST" || { echo "::error::Missing EC2_HOST secret"; exit 1; }
+          test -n "$EC2_USER" || { echo "::error::Missing EC2_USER secret"; exit 1; }
+          test -n "$EC2_SSH_KEY" || { echo "::error::Missing EC2_SSH_KEY secret"; exit 1; }
           mkdir -p ~/.ssh
           printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
 
-      - name: Deploy application
+      - name: Validate deployment configuration
+        env:
+          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+          VAULT_API_KEY: ${{ secrets.VAULT_API_KEY }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -Eeuo pipefail
+          test -n "$S3_BUCKET_NAME" || { echo "::error::Add S3_BUCKET_NAME as a GitHub Actions secret"; exit 1; }
+          test -n "$VAULT_API_KEY" || { echo "::error::Add VAULT_API_KEY as a GitHub Actions secret"; exit 1; }
+          echo "Deployment configuration is present."
+
+      - name: Transfer application to EC2
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ secrets.EC2_USER }}
         run: |
+          set -Eeuo pipefail
           ssh "$EC2_USER@$EC2_HOST" 'mkdir -p ~/storage_blob'
-          tar --exclude=.git --exclude=.env --exclude=venv --exclude=__pycache__ -czf - . | \
+          tar --exclude=.git --exclude=.env --exclude=venv --exclude=__pycache__ --exclude=.pytest_cache -czf - . |
             ssh "$EC2_USER@$EC2_HOST" 'tar -xzf - -C ~/storage_blob'
-          ssh "$EC2_USER@$EC2_HOST" 'cd ~/storage_blob && chmod +x deploy/ec2_setup.sh && ./deploy/ec2_setup.sh'
 
+      - name: Provision configuration and run self-healing deployment
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+          VAULT_API_KEY: ${{ secrets.VAULT_API_KEY }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -Eeuo pipefail
+          REGION="${AWS_REGION:-ap-south-1}"
+
+          # Send configuration over SSH stdin. Secrets are not placed in command arguments or logs.
+          printf 'AWS_REGION=%s\nS3_BUCKET_NAME=%s\nVAULT_API_KEY=%s\n' "$REGION" "$S3_BUCKET_NAME" "$VAULT_API_KEY" |
+            ssh "$EC2_USER@$EC2_HOST" 'umask 077; cat > ~/storage_blob/.env'
+
+          ssh "$EC2_USER@$EC2_HOST" 'cd ~/storage_blob && chmod +x deploy/ec2_setup.sh && ./deploy/ec2_setup.sh'
