@@ -51,6 +51,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/setup-sam@v2
+      - name: Check OIDC role configuration
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+        run: test -n "$AWS_ROLE_ARN" || { echo "::error::Set repository/environment variable AWS_ROLE_ARN to the GitHub OIDC deployment role ARN"; exit 1; }
       - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
