@@ -78,6 +78,12 @@ Resources:
       LogoutURLs: ['http://localhost:5173/']
       PreventUserExistenceErrors: ENABLED
 
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Sub file-vault-pro-${AWS::AccountId}
+      UserPoolId: !Ref UserPool
+
   HttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -177,3 +183,5 @@ Outputs:
     Value: !Ref UserPoolClient
   CognitoIssuer:
     Value: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+  CognitoHostedUiDomain:
+    Value: !Sub https://file-vault-pro-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com
