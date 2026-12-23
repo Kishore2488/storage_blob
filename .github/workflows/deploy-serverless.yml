@@ -67,7 +67,6 @@ jobs:
             --region "$AWS_REGION" \
             --capabilities CAPABILITY_IAM \
             --resolve-s3 \
-            --no-disable-rollback
       - name: Verify deployed API
         run: |
           API_URL=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --query "Stacks[0].Outputs[?OutputKey=='ApiBaseUrl'].OutputValue" --output text)
